@@ -475,13 +475,14 @@ export class PositronPlotsService extends Disposable implements IPositronPlotsSe
 				return;
 			}
 			let removedSelectedPlot = false;
-			this._plots.forEach((plot, index) => {
+			// Iterate over a copy; removing from the list being iterated skips the next plot.
+			[...this._plots].forEach(plot => {
 				if (plot instanceof HtmlPlotClient) {
-					plot.dispose();
+					this._store.delete(plot);
 					if (this._selectedPlotId === plot.id) {
 						removedSelectedPlot = true;
 					}
-					this._plots.splice(index, 1);
+					this._plots.splice(this._plots.indexOf(plot), 1);
 				}
 			});
 
@@ -1415,7 +1416,7 @@ export class PositronPlotsService extends Disposable implements IPositronPlotsSe
 
 		// Dispose the plot client when this service is disposed (we own this
 		// object)
-		const disp = this._register(plotClient);
+		this._register(plotClient);
 
 		// Remove the plot from our list when it is closed. removePlot and
 		// removeAllPlots take the plot out of the list before disposing it, so
@@ -1437,8 +1438,6 @@ export class PositronPlotsService extends Disposable implements IPositronPlotsSe
 				this._storageService.remove(
 					this.generateStorageKey(plotClient.metadata.session_id, plotClient.metadata.id, plotClient.metadata.location),
 					StorageScope.WORKSPACE);
-
-				disp.dispose();
 			}
 		});
 
@@ -2153,15 +2152,20 @@ export class PositronPlotsService extends Disposable implements IPositronPlotsSe
 				}
 				// If, after removing client, the comm's client list is now empty, clean it up.
 				if (plotClients.length === 0) {
+					// The proxy holds the plot's last render, so take it out of the store too.
 					const commProxy = this._plotCommProxies.get(plotId);
-					commProxy?.dispose();
+					if (commProxy) {
+						this._store.delete(commProxy);
+					}
 					this._plotCommProxies.delete(plotId);
 					this._plotClientsByComm.delete(plotId);
 				}
 			}
 		}
 
-		plotClient.dispose();
+		// Delete it from the store rather than only disposing it; otherwise the store
+		// keeps the client, and its image, until the window closes.
+		this._store.delete(plotClient);
 
 		this._cancelLocatorIfPlotGone();
 	}
@@ -2241,14 +2245,28 @@ export class PositronPlotsService extends Disposable implements IPositronPlotsSe
 		const commProxy = new PositronPlotCommProxy(client, renderQueue);
 		this._plotCommProxies.set(metadata.id, commProxy);
 
-		this._register(commProxy.onDidClose(() => {
+		// Registered on the proxy, since this service's store would keep both in memory.
+		let isClosed = false;
+		commProxy.register(commProxy.onDidClose(() => {
+			// Can fire twice. Event.once would make the plot fire its own close event twice.
+			if (isClosed) {
+				return;
+			}
+			isClosed = true;
+
 			const plotClients = this._plotClientsByComm.get(metadata.id);
 			if (plotClients) {
 				plotClients.forEach(plotClient => {
-					plotClient.dispose();
+					this._store.delete(plotClient);
 				});
 			}
 			this._plotClientsByComm.delete(metadata.id);
+			// Take it out of the map now, since a new plot can reuse the ID before the microtask runs.
+			if (this._plotCommProxies.get(metadata.id) === commProxy) {
+				this._plotCommProxies.delete(metadata.id);
+			}
+			// Wait for the proxy to finish handling the close; it still has to cancel its render.
+			queueMicrotask(() => this._store.delete(commProxy));
 		}));
 
 		this._register(commProxy);

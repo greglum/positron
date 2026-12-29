@@ -14,7 +14,11 @@ import { ACTIVE_GROUP, AUX_WINDOW_GROUP, SIDE_GROUP } from '../../../../services
 import { ILanguageRuntimeService, LanguageRuntimeSessionMode, UiRuntimeNotifications, RuntimeCodeExecutionMode, RuntimeErrorBehavior, RuntimeOnlineState, RuntimeOutputKind, RuntimeState } from '../../../../services/languageRuntime/common/languageRuntimeService.js';
 import { CodeAttributionSource } from '../../../../services/positronConsole/common/positronConsoleCodeExecution.js';
 import { ICodeLocation } from '../../../../services/positronConsole/common/codeLocation.js';
-import { RuntimeClientType } from '../../../../services/runtimeSession/common/runtimeSessionService.js';
+import { ILanguageRuntimeGlobalEvent, IRuntimeSessionService, RuntimeClientType } from '../../../../services/runtimeSession/common/runtimeSessionService.js';
+import { ShowHtmlFileDestination, UiFrontendEvent } from '../../../../services/languageRuntime/common/positronUiComm.js';
+import { IExtensionService, WillStopExtensionHostsEvent } from '../../../../services/extensions/common/extensions.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { RuntimeClientState } from '../../../../services/languageRuntime/common/languageRuntimeClientInstance.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { TestLanguageRuntimeSession } from '../../../../services/runtimeSession/test/common/testLanguageRuntimeSession.js';
 import { createTestLanguageRuntimeMetadata, startTestLanguageRuntimeSession } from '../../../../services/runtimeSession/test/common/testRuntimeSessionService.js';
@@ -23,7 +27,7 @@ import { IntrinsicSize, PlotRenderFormat, PlotUnit } from '../../../../services/
 import { PlotSizingPolicyAuto } from '../../../../services/positronPlots/common/sizingPolicyAuto.js';
 import { PlotSizingPolicyFill } from '../../../../services/positronPlots/common/sizingPolicyFill.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { UiClientInstance } from '../../../../services/languageRuntime/common/languageRuntimeUiClient.js';
+import { IShowHtmlUriEvent, UiClientInstance } from '../../../../services/languageRuntime/common/languageRuntimeUiClient.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { stubInterface } from '../../../../../test/vitest/stubInterface.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
@@ -361,6 +365,152 @@ describe('Positron - Plots Service', () => {
 		plotsService.removePlot('plot1');
 
 		expect(plotsService.positronPlotInstances.map(p => p.id)).toEqual(['plot2', 'plot3']);
+	});
+
+	describe('releasing plots', () => {
+		// The service disposes everything it still holds when it is disposed, so an object that is
+		// disposed again at that point was never released.
+		function disposesAtShutdown(...disposes: ReturnType<typeof vi.spyOn>[]) {
+			disposes.forEach(dispose => dispose.mockClear());
+			(plotsService as PositronPlotsService).dispose();
+			return disposes.map(dispose => dispose.mock.calls.length);
+		}
+
+		function createPlot(session: TestLanguageRuntimeSession, id: string) {
+			const client = new TestRuntimeClientInstance(id, RuntimeClientType.Plot);
+			// Answer the metadata request; a render never gets a reply.
+			client.rpcHandler = vi.fn(async (request: { method: string }) => request.method === 'get_metadata' ?
+				{ data: { result: { name: id, kind: 'test', execution_id: '', code: '' } } } :
+				new Promise<never>(() => { }));
+			session.receiveClientCreatedMessage(client);
+			const closed = vi.fn();
+			ctx.disposables.add(client.onDidDispose(closed));
+			return { client, closed };
+		}
+
+		it('removing a plot releases it and keeps its editor copy and its neighbour', async () => {
+			const { session } = await createSession();
+			const { client, closed } = createPlot(session, 'plot1');
+			const neighbour = createPlot(session, 'plot2');
+			plotsService.selectPlot('plot1');
+			await expect(plotsService.openEditor('plot1')).rejects.toThrow('Failed to open editor');
+			const removed = plotsService.positronPlotInstances[0];
+			const editorShown = vi.fn();
+			ctx.disposables.add((plotsService.getEditorInstance('plot1') as PlotClientInstance).onDidShowPlot(editorShown));
+			const dispose = vi.spyOn(removed, 'dispose');
+
+			plotsService.removePlot('plot1');
+
+			expect(dispose).toHaveBeenCalled();
+			expect(plotsService.selectedPlotId).toBe('plot2');
+			// The editor copy uses the same comm, so the comm stays open and still reaches it.
+			expect(closed).not.toHaveBeenCalled();
+			client.receiveData({ data: { method: 'show', params: {} } });
+			expect(editorShown).toHaveBeenCalledOnce();
+
+			plotsService.removeEditorPlot('plot1');
+			expect(closed).toHaveBeenCalledOnce();
+			expect(neighbour.closed).not.toHaveBeenCalled();
+
+			expect(disposesAtShutdown(dispose)).toEqual([0]);
+		});
+
+		// The comm proxy holds the last render too, so it must go with the plot.
+		it.each<[string, (client: TestRuntimeClientInstance) => void]>([
+			['the user clears the plots', () => plotsService.removeAllPlots()],
+			['the runtime closes the plot', client => client.setClientState(RuntimeClientState.Closed)],
+		])('releases the plot and its comm proxy when %s', async (_name, close) => {
+			const { session } = await createSession();
+			const { client, closed } = createPlot(session, 'plot1');
+			const plot = plotsService.positronPlotInstances[0] as PlotClientInstance;
+			const plotDispose = vi.spyOn(plot, 'dispose');
+			const plotClosed = vi.fn();
+			ctx.disposables.add(plot.onDidClose(plotClosed));
+			const proxyDispose = vi.spyOn(PositronPlotCommProxy.prototype, 'dispose');
+
+			close(client);
+			await Promise.resolve();
+
+			expect(plotsService.positronPlotInstances).toEqual([]);
+			expect(plotDispose).toHaveBeenCalled();
+			expect(proxyDispose).toHaveBeenCalledOnce();
+			expect(closed).toHaveBeenCalledOnce();
+			expect(plotClosed).toHaveBeenCalledOnce();
+			expect(disposesAtShutdown(plotDispose, proxyDispose)).toEqual([0, 0]);
+		});
+
+		it('releases only the closed plot when a new plot reuses its ID at once', async () => {
+			const { session } = await createSession();
+			const first = createPlot(session, 'plot1');
+			const firstPlot = plotsService.positronPlotInstances[0];
+
+			first.client.setClientState(RuntimeClientState.Closed);
+			const second = createPlot(session, 'plot1');
+			await Promise.resolve();
+
+			expect(first.closed).toHaveBeenCalledOnce();
+			// Releasing the old plot again does not reach the new plot's comm.
+			plotsService.unregisterPlotClient(firstPlot);
+			expect(second.closed).not.toHaveBeenCalled();
+
+			plotsService.removePlot('plot1');
+			expect(second.closed).toHaveBeenCalledOnce();
+		});
+
+		it('cancels a render in progress when the runtime closes the plot', async () => {
+			const { session } = await createSession();
+			session.setRuntimeState(RuntimeState.Ready);
+			const { client } = createPlot(session, 'plot1');
+			const plot = plotsService.positronPlotInstances[0] as PlotClientInstance;
+			const render = plot.render({ width: 100, height: 100 }, 1);
+			await vi.waitFor(() => expect(client.rpcHandler).toHaveBeenCalledWith(expect.objectContaining({ method: 'render' }), expect.anything()));
+
+			client.setClientState(RuntimeClientState.Closed);
+
+			await expect(render).rejects.toThrow('Canceled');
+		});
+
+		it('releases every HTML plot when the extension host stops, and keeps the others', async () => {
+			const willStop = ctx.disposables.add(new Emitter<WillStopExtensionHostsEvent>());
+			const runtimeEvent = ctx.disposables.add(new Emitter<ILanguageRuntimeGlobalEvent>());
+			vi.spyOn(ctx.get(IExtensionService), 'onWillStop').mockImplementation(willStop.event);
+			vi.spyOn(ctx.get(IRuntimeSessionService), 'onDidReceiveRuntimeEvent').mockImplementation(runtimeEvent.event);
+			// Subscribes to the two events above.
+			const service = ctx.disposables.add(ctx.instantiationService.createInstance(PositronPlotsService));
+			plotsService = service;
+			const { session } = await createSession();
+			const showHtml = () => {
+				const data: IShowHtmlUriEvent = {
+					uri: URI.parse('http://localhost/plot.html'),
+					event: { path: 'plot.html', title: '', destination: ShowHtmlFileDestination.Plot, height: 0 },
+				};
+				runtimeEvent.fire({ session_id: session.sessionId, event: { name: UiFrontendEvent.ShowHtmlFile, data } });
+			};
+			showHtml();
+			showHtml();
+			session.receiveOutputMessage({ id: 'static1', kind: RuntimeOutputKind.StaticImage, data: { 'image/png': 'dGVzdA==' } });
+			expect(service.positronPlotInstances).toHaveLength(3);
+			const disposes = service.positronPlotInstances.slice(0, 2).map(plot => vi.spyOn(plot, 'dispose'));
+
+			willStop.fire(stubInterface<WillStopExtensionHostsEvent>({}));
+
+			expect(service.positronPlotInstances.map(plot => plot.id)).toEqual(['static1']);
+			expect(disposes.map(dispose => dispose.mock.calls.length)).toEqual([1, 1]);
+			expect(disposesAtShutdown(...disposes)).toEqual([0, 0]);
+		});
+
+		it('releases a static plot when it is replaced', async () => {
+			const { session } = await createSession();
+			const image = { kind: RuntimeOutputKind.StaticImage, data: { 'image/png': 'dGVzdA==' }, output_id: 'output1' };
+			session.receiveOutputMessage({ ...image, id: 'static1' });
+			const dispose = vi.spyOn(plotsService.positronPlotInstances[0], 'dispose');
+
+			session.receiveUpdateOutputMessage({ ...image, id: 'static2' });
+
+			expect(plotsService.positronPlotInstances.map(plot => plot.id)).toEqual(['static2']);
+			expect(dispose).toHaveBeenCalledOnce();
+			expect(disposesAtShutdown(dispose)).toEqual([0]);
+		});
 	});
 
 	it('selection: expect error removing plot when no plot selected', () => {

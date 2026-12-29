@@ -3,7 +3,7 @@
  *  Licensed under the Elastic License 2.0. See LICENSE.txt for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { Event, Emitter } from '../../../../base/common/event.js';
 import { IRuntimeClientInstance, RuntimeClientState } from './languageRuntimeClientInstance.js';
 import { IntrinsicSize, PositronPlotComm, ShowEvent, UpdateEvent } from './positronPlotComm.js';
@@ -192,5 +192,12 @@ export class PositronPlotCommProxy extends Disposable {
 	 */
 	public renderOnce(request: RenderRequest): IOneTimeRender {
 		return this._sessionRenderQueue.queueOneTimeRender(request, this._comm);
+	}
+
+	/**
+	 * Register a resource for cleanup on disposal.
+	 */
+	public register<T extends IDisposable>(o: T): T {
+		return this._register(o);
 	}
 }
