@@ -102,9 +102,11 @@ def _get_histogram_numpy(data, num_bins, method="fd", *, to_numpy=False):
         return _EMPTY_HISTOGRAM
 
     # Handle single value case - return single bin consistent with Polars implementation
-    unique_values = np.unique(data)
-    if len(unique_values) == 1:
-        return [len(data)], [unique_values[0], unique_values[0]]
+    # np.unique is slow on large integer columns, so compare the extremes instead. They are
+    # NaN if any value is; a column of only NaN also counts as a single value.
+    min_value = data.min()
+    if min_value == data.max() or (np.isnan(min_value) and np.isnan(data).all()):
+        return [len(data)], [min_value, min_value]
 
     # We optimistically compute the histogram once, and then do extra
     # work in the special cases where the binning method produces a

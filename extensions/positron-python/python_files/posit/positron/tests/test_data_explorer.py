@@ -3905,6 +3905,23 @@ def test_histogram_single_value_special_case():
     # Should not have same start and end edges for non-uniform data
     assert bin_edges[0] != bin_edges[-1]
 
+    # Integers that differ but are equal as floats are not a single value. The edges come
+    # from the histogram, which rounds them.
+    arr_adjacent = np.array([2**60 + 1, 2**60 + 2])
+    bin_counts, bin_edges = _get_histogram_numpy(arr_adjacent, 10, method="fd")
+    assert bin_counts == [2]
+    assert [int(x) for x in bin_edges] == [2**60, 2**60]
+
+    # Arrow and nullable columns can hold NaNs that are not null
+    bin_counts, bin_edges = _get_histogram_numpy(np.array([np.nan, np.nan]), 10, method="fd")
+    assert bin_counts == [2]
+    assert np.isnan(bin_edges).all()
+
+    # One NaN does not make a column a single value
+    bin_counts, bin_edges = _get_histogram_numpy(np.array([np.nan, 1.0]), 10, method="fd")
+    assert bin_counts == [1]
+    assert bin_edges == [1.0, 1.0]
+
 
 # ----------------------------------------------------------------------
 # polars backend functionality tests
