@@ -402,6 +402,72 @@ describe('QuartoOutputViewZone error quick-fix height', () => {
 	});
 });
 
+// The message texts are what ark (R) and ipykernel really send.
+describe('QuartoOutputViewZone stderr before an error', () => {
+	function stderrOutput(text: string): ICellOutput {
+		return { outputId: 'stderr-1', items: [{ mime: 'application/vnd.code.notebook.stderr', data: text }] };
+	}
+
+	function errorOutput(error: { name: string; message: string; stack?: string }): ICellOutput {
+		return { outputId: 'err-1', items: [{ mime: 'application/vnd.code.notebook.error', data: JSON.stringify(error) }] };
+	}
+
+	function shownIds(zone: QuartoOutputViewZone): (string | null)[] {
+		// eslint-disable-next-line eslint-js/no-restricted-syntax -- reads the zone's plain output divs in DOM order; they have no role or label
+		return Array.from(zone.domNode.querySelectorAll('.quarto-output-item'))
+			.map(node => node.getAttribute('data-output-id'));
+	}
+
+	const STACK_OVERFLOW = 'Error: C stack usage  7955104 is too close to the limit';
+	const rStackOverflow = {
+		name: '',
+		message: `${STACK_OVERFLOW}\n`,
+		stack: `\x1b[1m\x1b[33mError\x1b[39m:\x1b[22m C stack usage  7955104 is too close to the limit\n\n   1. match.fun(FUN)\n   2. sapply(n, function(i) h(i + 1))`,
+	};
+
+	it.each([
+		{
+			case: 'an R warning before a different error',
+			stderr: 'Warning message:\nIn f() : w in f\n',
+			error: { name: '', message: 'Error in `f()`:\n! x in f', stack: 'Error in `f()`:\n! x in f\n    \u2586\n 1. \u2514\u2500global f()' },
+		},
+		{
+			case: 'an R warning in the same message as the repeated error',
+			stderr: `${STACK_OVERFLOW}\nIn addition: Warning message:\nw \n`,
+			error: rStackOverflow,
+		},
+		{
+			case: 'a line the user printed that only the error message repeats',
+			stderr: 'bad value\n',
+			error: { name: 'ValueError', message: 'bad value', stack: 'Traceback (most recent call last)\nValueError: bad value' },
+		},
+		{
+			case: 'text that is only the start of a line of the error',
+			stderr: 'Error: C stack\n',
+			error: rStackOverflow,
+		},
+	])('keeps $case', ({ stderr, error }) => {
+		const zone = createViewZone();
+		zone.addOutput(stderrOutput(stderr));
+		zone.addOutput(errorOutput(error));
+
+		expect(shownIds(zone)).toEqual(['stderr-1', 'err-1']);
+		zone.dispose();
+	});
+
+	it.each([
+		{ case: 'an error with a traceback and ANSI codes', stderr: `${STACK_OVERFLOW}\n`, error: rStackOverflow },
+		{ case: 'an error without a stack', stderr: '\x1b[31mError: x\x1b[0m\n', error: { name: 'Error', message: 'x' } },
+	])('shows $case once when stderr repeats it', ({ stderr, error }) => {
+		const zone = createViewZone();
+		zone.addOutput(stderrOutput(stderr));
+		zone.addOutput(errorOutput(error));
+
+		expect(shownIds(zone)).toEqual(['err-1']);
+		zone.dispose();
+	});
+});
+
 describe('QuartoOutputViewZone replaceOutput', () => {
 	const PNG_A = 'iVBORw0KGgoAAAA';
 	const PNG_B = 'iVBORw0KGgoBBBB';

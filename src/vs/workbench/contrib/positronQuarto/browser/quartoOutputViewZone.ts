@@ -19,6 +19,7 @@ import { formatCellDuration, getRelativeTime } from '../../positronNotebook/brow
 import { getImageDataUrl } from '../../../services/positronPlots/common/imageDataUrl.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Event as VSEvent, Emitter } from '../../../../base/common/event.js';
+import { removeAnsiEscapeCodes } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -49,6 +50,42 @@ import { NotebookSetting } from '../../notebook/common/notebookCommon.js';
  * Minimum height for a view zone in pixels.
  */
 const MIN_VIEW_ZONE_HEIGHT = 24;
+
+/**
+ * Get the text to show for an error output item.
+ */
+function getErrorText(data: string): string {
+	try {
+		const errorData = JSON.parse(data);
+
+		// Prefer the stack/traceback when available: it is the most
+		// complete representation and preserves ANSI formatting that
+		// runtimes (especially R) use for colors and bold text.
+		// Only fall back to name+message when no stack is provided.
+		const stack = (errorData.stack || '').trim();
+		if (stack) {
+			return stack;
+		} else if (errorData.name) {
+			return `${errorData.name}: ${errorData.message || ''}`;
+		} else {
+			return errorData.message || '';
+		}
+	} catch {
+		// If not JSON, render as plain text
+		return data;
+	}
+}
+
+/**
+ * Whether the text shown for an error starts with all the lines of a stderr
+ * output, so that removing the stderr output loses nothing. The error can have
+ * more lines, because R adds the traceback only to the structured error.
+ */
+function errorRepeatsStderr(errorData: string, stderr: string): boolean {
+	const errorText = removeAnsiEscapeCodes(getErrorText(errorData)).trim();
+	const stderrText = removeAnsiEscapeCodes(stderr).trim();
+	return errorText === stderrText || errorText.startsWith(`${stderrText}\n`);
+}
 
 /**
  * Type of content to copy from output.
@@ -1184,17 +1221,18 @@ export class QuartoOutputViewZone extends Disposable implements IViewZone {
 		}
 
 		// When an error output arrives, remove the preceding stderr output
-		// if it's redundant. R (and some other runtimes) send the error text
-		// as both a stderr stream message and a structured error message,
-		// which would otherwise render the same content twice.
-		const hasError = output.items.some(
+		// if the error repeats it. R sends some errors (a C stack overflow, for
+		// example) as both a stderr stream message and a structured error
+		// message, which would otherwise render the same content twice. Other
+		// stderr output, such as a warning, must stay.
+		const errorItem = output.items.find(
 			i => i.mime === 'application/vnd.code.notebook.error'
 		);
-		if (hasError && this._outputs.length > 0) {
+		if (errorItem && this._outputs.length > 0) {
 			const prev = this._outputs[this._outputs.length - 1];
 			const isStderr = prev.items.length === 1 &&
 				prev.items[0].mime === 'application/vnd.code.notebook.stderr';
-			if (isStderr) {
+			if (isStderr && errorRepeatsStderr(errorItem.data, prev.items[0].data)) {
 				this._outputs.pop();
 				const lastChild = this._outputContainer.lastElementChild;
 				if (lastChild) {
@@ -2821,26 +2859,7 @@ export class QuartoOutputViewZone extends Disposable implements IViewZone {
 		const container = document.createElement('div');
 		container.className = 'quarto-output-error';
 
-		let errorText: string;
-		try {
-			const errorData = JSON.parse(data);
-
-			// Prefer the stack/traceback when available: it is the most
-			// complete representation and preserves ANSI formatting that
-			// runtimes (especially R) use for colors and bold text.
-			// Only fall back to name+message when no stack is provided.
-			const stack = (errorData.stack || '').trim();
-			if (stack) {
-				errorText = stack;
-			} else if (errorData.name) {
-				errorText = `${errorData.name}: ${errorData.message || ''}`;
-			} else {
-				errorText = errorData.message || '';
-			}
-		} catch {
-			// If not JSON, render as plain text
-			errorText = data;
-		}
+		const errorText = getErrorText(data);
 
 		// Process ANSI escape sequences in error output. The alert role lives
 		// on the error text, not the container, so the interactive quick-fix
