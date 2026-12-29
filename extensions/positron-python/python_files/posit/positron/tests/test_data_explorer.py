@@ -4384,6 +4384,39 @@ def test_polars_filter_search(dxf: DataExplorerFixture):
         )
 
 
+# Values that tell a literal search apart from a regular expression
+LITERAL_SEARCH_VALUES = ["a.b", "A.B", "axb", None, "C++", "("]
+
+# (search_type, term, case_sensitive, matching values)
+LITERAL_SEARCH_CASES = [
+    ("contains", "a.b", True, ["a.b"]),
+    ("contains", "a.B", False, ["a.b", "A.B"]),
+    ("contains", "c++", False, ["C++"]),
+    ("contains", "(", False, ["("]),
+    ("not_contains", "a.b", True, ["A.B", "axb", "C++", "("]),
+    ("not_contains", "a.B", False, ["axb", "C++", "("]),
+    ("not_contains", "(", False, ["a.b", "A.B", "axb", "C++"]),
+    ("starts_with", "A.", False, ["a.b", "A.B"]),
+    ("ends_with", ".b", False, ["a.b", "A.B"]),
+    ("regex_match", "a.b", True, ["a.b", "axb"]),
+    ("regex_match", "a.B", False, ["a.b", "A.B", "axb"]),
+]
+
+
+@pytest.mark.parametrize("make_df", [pd.DataFrame, pl.DataFrame], ids=["pandas", "polars"])
+@pytest.mark.parametrize(
+    ("search_type", "term", "case_sensitive", "expected"), LITERAL_SEARCH_CASES
+)
+def test_filter_search_literal(
+    dxf: DataExplorerFixture, make_df, search_type, term, case_sensitive, expected
+):
+    # Only "regex_match" treats the term as a regular expression
+    test_df = make_df({"a": LITERAL_SEARCH_VALUES})
+    schema = dxf.get_schema_for(test_df)
+    filt = _search_filter(schema[0], term, case_sensitive=case_sensitive, search_type=search_type)
+    dxf.check_filter_case(test_df, [filt], make_df({"a": expected}))
+
+
 def test_polars_filter_set_membership(dxf: DataExplorerFixture):
     test_df = pl.DataFrame(
         {

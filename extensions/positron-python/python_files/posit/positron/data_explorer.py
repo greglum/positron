@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import math
 import operator
+import re
 from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
@@ -1955,9 +1956,9 @@ class PandasView(DataExplorerTableView):
                     col = col.str.lower()
                     term = term.lower()
                 if params.search_type == TextSearchType.Contains:
-                    mask = col.str.contains(term)
+                    mask = col.str.contains(re.escape(term))
                 elif params.search_type == TextSearchType.NotContains:
-                    mask = ~col.str.contains(term, na=True)
+                    mask = ~col.str.contains(re.escape(term), na=True)
                 elif params.search_type == TextSearchType.StartsWith:
                     mask = col.str.startswith(term)
                 elif params.search_type == TextSearchType.EndsWith:
@@ -2832,7 +2833,9 @@ class PolarsView(DataExplorerTableView):
                     col = col.str.to_lowercase()
                     term = term.lower()
                 if params.search_type == TextSearchType.Contains:
-                    mask = col.str.contains(term)
+                    mask = col.str.contains(term, literal=True)
+                elif params.search_type == TextSearchType.NotContains:
+                    mask = ~col.str.contains(term, literal=True)
                 elif params.search_type == TextSearchType.StartsWith:
                     mask = col.str.starts_with(term)
                 elif params.search_type == TextSearchType.EndsWith:

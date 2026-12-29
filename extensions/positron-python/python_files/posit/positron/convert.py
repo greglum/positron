@@ -5,6 +5,7 @@
 
 # ruff: noqa: PIE790
 import abc
+import re
 
 from .data_explorer_comm import (
     ColumnDisplayType,
@@ -310,6 +311,10 @@ class PandasFilterHandler(FilterHandler):
         value = self.filter_key.params.term
         case_sensitive = self.filter_key.params.case_sensitive
 
+        # These searches are literal, but pandas reads the text as a regular expression
+        if search_type in (TextSearchType.Contains, TextSearchType.NotContains):
+            value = re.escape(value)
+
         if search_type == TextSearchType.Contains:
             return f"{column_access}.str.contains({value!r}, case={case_sensitive}, na=False)"
         elif search_type == TextSearchType.NotContains:
@@ -402,9 +407,20 @@ class PolarsFilterHandler(FilterHandler):
         value = self.filter_key.params.term
         case_sensitive = self.filter_key.params.case_sensitive
 
-        # use regex for all case sensitive searches, as recommended by Polars
+        col_expr = self.col_expr
+
+        # These searches are literal, but Polars reads the text as a regular expression
+        if search_type in (TextSearchType.Contains, TextSearchType.NotContains):
+            value = re.escape(value)
+
         if not case_sensitive:
-            value = "(?i)" + value
+            if search_type in (TextSearchType.StartsWith, TextSearchType.EndsWith):
+                # These two do not take a regular expression, so make everything lowercase
+                col_expr = f"{col_expr}.str.to_lowercase()"
+                value = value.lower()
+            else:
+                # use regex to ignore case, as recommended by Polars
+                value = "(?i)" + value
 
         if search_type == TextSearchType.Contains:
             return f"{self.col_expr}.str.contains({value!r})"
@@ -413,9 +429,9 @@ class PolarsFilterHandler(FilterHandler):
         elif search_type == TextSearchType.RegexMatch:
             return f"{self.col_expr}.str.contains({value!r})"
         elif search_type == TextSearchType.StartsWith:
-            return f"{self.col_expr}.str.starts_with({value!r})"
+            return f"{col_expr}.str.starts_with({value!r})"
         elif search_type == TextSearchType.EndsWith:
-            return f"{self.col_expr}.str.ends_with({value!r})"
+            return f"{col_expr}.str.ends_with({value!r})"
         else:
             raise ValueError(f"Unsupported TextSearchType: {search_type}")
 

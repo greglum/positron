@@ -22,6 +22,8 @@ from positron.utils import var_guid
 from .conftest import DummyComm, PositronShell
 from .test_data_explorer import (
     COMPARE_OPS,
+    LITERAL_SEARCH_CASES,
+    LITERAL_SEARCH_VALUES,
     SIMPLE_DATA,
     SIMPLE_PANDAS_DF,
     DataExplorerFixture,
@@ -122,6 +124,45 @@ def dxf(
     variables_comm: DummyComm,
 ):
     return DataExplorerConvertFixture(shell, de_service, variables_comm)
+
+
+@pytest.mark.parametrize(
+    ("make_df", "syntax"),
+    [(pd.DataFrame, "pandas"), (pl.DataFrame, "polars")],
+    ids=["pandas", "polars"],
+)
+@pytest.mark.parametrize(
+    ("search_type", "term", "case_sensitive", "expected"), LITERAL_SEARCH_CASES
+)
+def test_convert_filter_search_literal(
+    dxf: DataExplorerConvertFixture, make_df, syntax, search_type, term, case_sensitive, expected
+):
+    # The generated code must select the same rows as the filter in the grid
+    test_df = make_df({"a": LITERAL_SEARCH_VALUES})
+    schema = dxf.get_schema_for(test_df)
+    filt = _search_filter(schema[0], term, case_sensitive=case_sensitive, search_type=search_type)
+    dxf.check_conversion_case(
+        test_df, make_df({"a": expected}), row_filters=[filt], code_syntax_name=syntax
+    )
+
+
+def test_convert_pandas_filter_search_category(dxf: DataExplorerConvertFixture):
+    # Lowercasing this category first would add a combining dot and miss the match
+    test_df = pd.DataFrame({"a": pd.Series(["\u0130stanbul", "Paris", None], dtype="category")})
+    with pd.option_context("mode.string_storage", "pyarrow"):
+        schema = dxf.get_schema_for(test_df)
+        filt = _search_filter(schema[0], "istanbul", case_sensitive=False)
+        dxf.check_conversion_case(
+            test_df, test_df[:1], row_filters=[filt], code_syntax_name="pandas"
+        )
+
+
+def test_convert_polars_filter_search_final_sigma(dxf: DataExplorerConvertFixture):
+    # Lowercasing the column first would turn the last letter of a word into another one
+    test_df = pl.DataFrame({"a": ["\u039f\u03a3", "\u03a3\u0391", "other", None]})
+    schema = dxf.get_schema_for(test_df)
+    filt = _search_filter(schema[0], "\u03a3", case_sensitive=False)
+    dxf.check_conversion_case(test_df, test_df[:2], row_filters=[filt], code_syntax_name="polars")
 
 
 # --- Pandas tests ---
@@ -573,7 +614,7 @@ def test_convert_polars_filter_search(dxf: DataExplorerConvertFixture):
             schema[0],
             "foo",
             False,
-            test_df.filter(pl.col("a").str.starts_with("(?i)foo")),
+            test_df.filter(pl.col("a").str.to_lowercase().str.starts_with("foo")),
         ),
         (
             "starts_with",
@@ -587,7 +628,7 @@ def test_convert_polars_filter_search(dxf: DataExplorerConvertFixture):
             schema[0],
             "foo",
             False,
-            test_df.filter(pl.col("a").str.ends_with("(?i)foo")),
+            test_df.filter(pl.col("a").str.to_lowercase().str.ends_with("foo")),
         ),
         (
             "ends_with",
