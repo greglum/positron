@@ -229,16 +229,25 @@ def test_histogram_method_parameter():
         assert _get_histogram_method(enum_value) == expected_string
 
 
-def test_histogram_polars_decimal_data():
-    """Test histogram with decimal/high precision data."""
-    from decimal import Decimal
+@pytest.mark.parametrize("method", ["fixed", "fd", "sturges", "scott"])
+@pytest.mark.parametrize(
+    ("values", "dtype"),
+    [
+        (["1.10", "2.20", None, "3.30", "9.99"], pl.Decimal(10, 2)),
+        (["-9.99", "-2.50", "0", "4.75"], pl.Decimal(10, 2)),
+        (["1.10", "1.10", None], pl.Decimal(10, 2)),
+        # Beyond the 2**53 that a float holds exactly
+        (["-123456789012345678901.5", "0.25", "98765432109876543210.5"], pl.Decimal(38, 10)),
+    ],
+)
+def test_histogram_polars_decimal_data(values, dtype, method):
+    """Test that a Decimal column gives the same histogram as its Float64 values."""
+    data = pl.Series(values, dtype=pl.String).cast(dtype)
 
-    # Polars handles Decimal as Float64
-    decimal_values = [Decimal("1.1"), Decimal("2.2"), Decimal("3.3")]
-    data = pl.Series(decimal_values).cast(pl.Float64)  # Cast as would be done in practice
+    result = _get_histogram_polars(data, num_bins=10, method=method)
 
-    bin_counts, _bin_edges = _get_histogram_polars(data, num_bins=3, method="fixed")
-    assert sum(bin_counts) == 3
+    assert result == _get_histogram_polars(data.cast(pl.Float64), num_bins=10, method=method)
+    assert sum(result[0]) == len(data.drop_nulls())
 
 
 def test_histogram_polars_performance():

@@ -3676,6 +3676,10 @@ def test_pandas_polars_profile_histogram(dxf: DataExplorerFixture):
         }
     )
 
+    # native polars Decimal column, unlike the object column "g"
+    test_df["h"] = test_df["g"]
+    dfp = dfp.with_columns(pl.Series("h", list(test_df["g"]), dtype=pl.Decimal(10, 2)))
+
     dxf.register_table("test_df", test_df)
     dxf.register_table("dfp", dfp)
 
@@ -3787,6 +3791,28 @@ def test_pandas_polars_profile_histogram(dxf: DataExplorerFixture):
         for profile, ex_result in cases:
             result = dxf.get_column_profiles(name, [profile])
             assert result[0]["small_histogram"] == ex_result
+
+        # The front end asks for both in one request, so a failed histogram also loses the stats
+        request = _profile_request(
+            7, _get_histogram(7, bins=4)["profiles"] + _get_summary_stats(7)["profiles"]
+        )
+        result = dxf.get_column_profiles(name, [request])
+        assert result[0]["small_histogram"] == {
+            "bin_edges": ["1.10", "1.33", "1.55", "1.77", "2.00"],
+            "bin_counts": [3, 2, 2, 3],
+            "quantiles": [],
+        }
+        assert_summary_stats_equal(
+            ColumnDisplayType.Decimal,
+            result[0]["summary_stats"],
+            {
+                "min_value": "1.10",
+                "max_value": "2.00",
+                "mean": "1.55",
+                "median": "1.55",
+                "stdev": "0.3028",
+            },
+        )
 
     rng = np.random.default_rng()
     dfl = pd.DataFrame({"x": rng.exponential(2, 2000)})

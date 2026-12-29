@@ -204,6 +204,9 @@ def _get_histogram_polars(
             # If conversion fails, return empty histogram
             return _EMPTY_HISTOGRAM
         data = data_converted
+    elif isinstance(data.dtype, pl.Decimal):
+        # The bin arithmetic below mixes in floats, which Python's Decimal does not allow
+        data = data.cast(pl.Float64)
 
     # Only handle numeric types - raise error for non-numeric data
     if not data.dtype.is_numeric():
